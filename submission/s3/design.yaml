@@ -1,0 +1,55 @@
+# Section 3 · machine-readable half of your design. The checker recomputes every number here.
+# Your DESIGN file (Markdown, PDF, slides, a drawn diagram — your choice) explains WHY.
+app:
+  name: "LogiX-VN Parcel Vision 100x"
+  one_line: "Real-time parcel image classification service scaled from 1 sorting station to 100 regional hubs nationwide."
+load:
+  peak_rps: 5000
+  peak_to_avg: 5
+  slo_p95_ms: 100
+  assumption_why: "100 regional sorting hubs x 50 parcels/s peak during flash sales (e.g. 11.11/12.12); average load is ~1,000 RPS; conveyor diverter gate requires p95 < 100 ms."
+tiers:
+  - name: "api-ingest"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 800
+    target_util: 0.7
+    replicas_peak: 9
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 75.0
+    cold_start_s: 2.0
+    scale_signal: "concurrency"
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: "gpu-infer"
+    kind: "Deployment"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 3000
+    target_util: 0.7
+    replicas_peak: 3
+    replicas_min: 1
+    latency_s: 0.012
+    in_flight: 60.0
+    cold_start_s: 0.243
+    scale_signal: "queue_depth"
+    gpu: {type: "Tesla T4", per_replica: 1, sharing: dedicated}
+evidence:
+  from_s1: {X_gpu_img_s: 18883.962891757204, T_cold_s: 0.2430258849999518}
+  from_s2: {queue_policy_p95_wait_s: 2, cpu_policy_p95_wait_s: 217}
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 24
+  gpu_hours_per_day_peak: 72
+  usd_per_1k_requests: 0.00025
+failure_modes:
+  - what: "Sudden flash-sale burst exceeding provisioned GPU capacity causes queue depth and p95 latency to breach 100 ms SLO."
+    detect: "Queue depth > 150 messages or p95 inference wait > 30 ms for 10 s (Prometheus/KEDA alert)."
+    respond: "KEDA scales gpu-infer replicas on queue_depth up to maxReplicaCount=6; if saturated, shed non-critical re-scans to fallback barcode-only lane."
+  - what: "Single Tesla T4 GPU node failure or CUDA Xid/OOM error takes a gpu-infer replica offline."
+    detect: "readinessProbe /ready fails 2 consecutive checks or DCGM GPU Xid error counter increments."
+    respond: "Kubernetes removes unhealthy pod from Service endpoints immediately, reschedules on a healthy GPU node, and remaining replicas absorb traffic within headroom."
+  - what: "Corrupted or oversized camera frame stalls preprocessing and increases tail latency."
+    detect: "api-ingest 4xx/decode-error rate > 1% or p95 ingest latency > 40 ms."
+    respond: "Reject malformed payloads at api-ingest with 400 + size cap (< 1 MB), route parcel to manual inspection lane without blocking the GPU batcher."

@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-infer
+  labels:
+    app: gpu-infer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-infer
+  template:
+    metadata:
+      labels:
+        app: gpu-infer
+    spec:
+      nodeSelector:
+        accelerator: nvidia-tesla-t4
+      containers:
+        - name: gpu-infer
+          image: logix-vn/parcel-infer:1.0-fp16
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+              nvidia.com/gpu: 1
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-infer
+spec:
+  selector:
+    app: gpu-infer
+  ports:
+    - port: 8000
+      targetPort: 8000
