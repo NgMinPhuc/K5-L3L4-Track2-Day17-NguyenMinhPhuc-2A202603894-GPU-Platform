@@ -50,15 +50,27 @@ def policy_cpu(obs: Obs, mem: dict) -> int:
 
 
 def policy_queue(obs: Obs, mem: dict) -> int:
-    """TODO (section 2, stage 6): scale on the work that is waiting, not on CPU.
+    """Scale on queued + running work, accounting for per-interval capacity,
+    in-flight starting workers, and scale-down cooldown."""
+    current = obs.ready + obs.starting
+    per_worker = max(1e-6, obs.capacity * DECIDE_EVERY)
 
-    Things a good answer thinks about (no formula given on purpose):
-      * how much work one worker clears per decision interval
-      * workers that are still starting will help soon, but not now
-      * a burst that lasts less than one cold start
-      * scaling down too eagerly, then paying the cold start again
-    """
-    raise NotImplementedError("TODO: section 2, stage 6")
+    # Backlog workers needed to drain waiting queue in one interval + active workers
+    backlog_workers = math.ceil(obs.waiting / per_worker) if obs.waiting > 0 else 0
+    active_workers = obs.ready if obs.waiting > 0 else max(MIN_WORKERS, math.ceil(obs.running / max(1.0, obs.capacity)))
+    raw_desired = max(MIN_WORKERS, active_workers + backlog_workers)
+
+    # Stabilization window on scale-down proportional to cold start
+    cooldown = max(15.0, obs.cold_s)
+    hist = mem.setdefault("recs", [])
+    hist.append((obs.t, raw_desired))
+    mem["recs"] = hist = [(t, d) for t, d in hist if obs.t - t <= cooldown]
+
+    desired = raw_desired
+    if desired < current:
+        desired = max(d for _, d in hist)
+
+    return max(MIN_WORKERS, min(MAX_WORKERS, desired))
 
 
 POLICIES = {"cpu": policy_cpu, "queue": policy_queue}

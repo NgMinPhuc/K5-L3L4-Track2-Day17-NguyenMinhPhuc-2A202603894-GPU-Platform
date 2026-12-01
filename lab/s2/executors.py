@@ -7,13 +7,18 @@ where `tasks` is a list of tuples of ints and `fn(*task)` does one unit of work.
 Status:
     run_sequential   given
     run_threads      given
-    run_processes    given, but it does NOT work yet on Windows/macOS (or with spawn). Find out why.
-    run_async        TODO (IO work only: use the async variant of W3)
+    run_processes    fixed for spawn (top-level picklable helper instead of lambda)
+    run_async        implemented with asyncio.Semaphore(n) + asyncio.gather
 """
 from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+
+def _apply(item):
+    fn, args = item
+    return fn(*args)
 
 
 def run_sequential(fn, tasks, n=1):
@@ -26,13 +31,21 @@ def run_threads(fn, tasks, n):
 
 
 def run_processes(fn, tasks, n):
+    if not tasks:
+        return []
     with ProcessPoolExecutor(max_workers=n) as ex:
-        return list(ex.map(lambda t: fn(*t), tasks))
+        return list(ex.map(_apply, [(fn, t) for t in tasks]))
 
 
 async def run_async(afn, tasks, n):
     """Run `afn(*task)` coroutines with at most n in flight. Return results in task order."""
-    raise NotImplementedError("TODO: section 2, stage 4")
+    sem = asyncio.Semaphore(max(1, n))
+
+    async def _run_one(t):
+        async with sem:
+            return await afn(*t)
+
+    return list(await asyncio.gather(*(_run_one(t) for t in tasks)))
 
 
 RUNNERS = {"sequential": run_sequential, "threads": run_threads, "processes": run_processes}
